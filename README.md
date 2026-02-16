@@ -2,101 +2,7 @@
 
 A production-grade distributed job scheduler built in Java from scratch. Supports DAG-based task workflows, leader-elected scheduling, worker pool execution, retry with exponential backoff, per-task timeouts, dead letter queue, built-in web dashboard, and full fault tolerance.
 
-## Architecture
-
-```
-┌─────────────┐
-│ REST Client │
-└──────┬──────┘
-       │
-       ▼
-┌──────────────────────┐
-│  Scheduler Service   │     ←── ZooKeeper leader election
-│  (Leader elected)    │         (ephemeral znodes)
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│  Metadata Store      │     ←── Source of truth
-│  (PostgreSQL)        │         Jobs, Tasks, DAG edges
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│  Worker Pool         │     ←── N nodes
-│  Execute + Heartbeat │         Dumb executors
-└──────────────────────┘
-```
-
-## Components
-
-### Models
-| Class | Description |
-|-------|-------------|
-| `Job` | Logical workflow with optional cron schedule, owns a DAG of tasks |
-| `Task` | Smallest executable unit — idempotent, can depend on other tasks, optional timeout |
-| `TaskState` | `PENDING → READY → RUNNING → SUCCESS / FAILED / RETRYING / CANCELLED` |
-| `RetryPolicy` | Configurable max retries + backoff strategy (fixed/linear/exponential) |
-
-### Dead Letter Queue
-When a task permanently fails (retries exhausted or timed out), it is logged to the `dead_letter_queue`
-table with full context: task/job names, retry count, backoff strategy, timeout, last worker,
-and timestamps. Query via `GET /api/dlq`.
-
-### Scheduler (The Brain)
-- Parses job definitions & validates DAG (cycle detection via Kahn's algorithm)
-- Resolves dependencies: `PENDING → READY` when all deps are `SUCCESS`
-- Assigns `READY` tasks to workers (round-robin)
-- Handles retries: `RETRYING → READY` after backoff delay
-- Detects stale tasks via heartbeat monitoring
-- Enforces per-task timeouts — marks timed-out tasks as failed, triggers retry/DLQ
-- Supports job cancel, pause, and resume
-
-### Leader Election (ZooKeeper)
-- Ephemeral sequential znodes under `/election`
-- Lowest sequence number = leader
-- Watches predecessor only (prevents herd effect)
-- Automatic failover on leader crash
-
-### Worker Nodes
-- Register with scheduler via REST
-- Execute assigned tasks
-- Send heartbeats every 10s
-- Report success/failure back to scheduler
-
-### Fault Tolerance
-| Failure | Recovery |
-|---------|----------|
-| **Worker crash** | Heartbeat lost → task moved to `READY` → reassigned |
-| **Scheduler crash** | ZK leader znode disappears → new leader elected → state recovered from DB |
-| **Partial execution** | At-least-once semantics (tasks must be idempotent) |
-
-## Task State Machine
-
-```
-PENDING
-  │  deps satisfied
-  ▼
-READY
-  │  assigned to worker
-  ▼
-RUNNING
-  ├── success ──────────► SUCCESS
-  ├── fail + retries ───► RETRYING ──► READY
-  └── fail + no retries ► FAILED
-```
-
-## Database Schema
-
-```sql
-jobs (job_id UUID PK, name, schedule, status, created_at)
-tasks (task_id UUID PK, job_id FK, name, state, retry_count, max_retries,
-       backoff, initial_delay_ms, assigned_worker, last_heartbeat, next_retry_time)
-task_dependencies (task_id, depends_on_task_id)  -- DAG edges
-workers (worker_id PK, host, port, status, last_heartbeat, registered_at)
-```
-
-## 🐳 Docker Deployment (Recommended)
+## Docker Deployment (Recommended)
 
 One command to run the entire system — scheduler, workers, dashboard, database, and ZooKeeper:
 
@@ -264,12 +170,7 @@ A built-in single-page dashboard is served at **`http://localhost:8080/`** — n
 | **Dead Letter Queue** | Filterable list of permanently failed tasks with full context |
 | **Job Controls** | Pause / Resume / Cancel buttons directly from the detail view |
 
-### Screenshot Tour
-1. **Jobs tab** — Lists all jobs with `SUBMITTED` / `RUNNING` / `SUCCESS` / `FAILED` / `PAUSED` / `CANCELLED` badges and a progress bar
-2. **Click a job** — Task DAG drawn as a left-to-right topological graph (green = success, blue = running, red = failed, yellow = retrying)
-3. **Submit tab** — Add tasks with a form builder (name, deps, retries, backoff, timeout) or paste JSON directly
-4. **Workers tab** — Live worker grid with active/inactive dots and heartbeat timestamps
-5. **DLQ tab** — Red-bordered cards showing failure reason, retry count, backoff, and timestamps
+
 
 ## Configuration
 
@@ -289,76 +190,4 @@ All settings in `application.properties` can be overridden via environment varia
 | `worker.port` | `WORKER_PORT` | `9090` | Worker HTTP server port |
 | `worker.max.tasks` | `WORKER_MAX_TASKS` | `4` | Max concurrent tasks per worker |
 
-## Project Structure
 
-```
-├── build.gradle                          # Gradle build config + dependencies
-├── settings.gradle                       # Project name
-├── Dockerfile                            # Multi-stage build (JDK 17 → JRE 17)
-├── .dockerignore                         # Docker build exclusions
-├── docker-compose.yml                    # Full stack: Postgres + ZK + Scheduler + Workers
-├── src/
-│   ├── main/
-│   │   ├── java/
-│   │   │   ├── App.java                  # Entry point (scheduler or worker mode)
-│   │   │   ├── api/
-│   │   │   │   ├── RateLimiter.java      # Token-bucket rate limiting (per-IP + global)
-│   │   │   │   └── RestApiServer.java    # REST API endpoints + rate limiting
-│   │   │   ├── config/
-│   │   │   │   └── AppConfig.java        # Configuration management
-│   │   │   ├── db/
-│   │   │   │   ├── DatabaseManager.java      # Connection management + schema init
-│   │   │   │   ├── DeadLetterRepository.java  # Dead letter queue CRUD
-│   │   │   │   ├── JobRepository.java         # Job CRUD
-│   │   │   │   └── TaskRepository.java        # Task CRUD + state machine
-│   │   │   ├── election/
-│   │   │   │   └── LeaderElection.java   # ZooKeeper leader election
-│   │   │   ├── model/
-│   │   │   │   ├── BackoffStrategy.java  # FIXED / LINEAR / EXPONENTIAL
-│   │   │   │   ├── Job.java              # Job entity
-│   │   │   │   ├── JobStatus.java        # SUBMITTED / RUNNING / SUCCESS / FAILED / PAUSED / CANCELLED
-│   │   │   │   ├── RetryPolicy.java      # Retry configuration
-│   │   │   │   ├── Task.java             # Task entity + state transitions + timeout
-│   │   │   │   └── TaskState.java        # 7-state lifecycle enum
-│   │   │   ├── scheduler/
-│   │   │   │   ├── CronParser.java       # 5-field cron expression parser
-│   │   │   │   ├── DAGValidator.java     # Cycle detection (Kahn's algorithm)
-│   │   │   │   ├── SchedulerService.java # The brain — scheduling loop
-│   │   │   │   └── WorkerRegistry.java   # Worker tracking + notification
-│   │   │   └── worker/
-│   │   │       ├── WorkerNode.java       # Task executor + heartbeat
-│   │   │       └── WorkerServer.java     # Worker HTTP server
-│   │   └── resources/
-│   │       ├── application.properties    # Default configuration
-│   │       └── static/
-│   │           └── index.html            # Dashboard UI (HTML + CSS + JS)
-│   └── test/
-│       └── java/
-│           ├── api/
-│           │   └── RateLimiterTest.java       # Rate limiter unit tests (25 tests)
-│           ├── db/
-│           │   ├── DeadLetterRepositoryTest.java  # DLQ integration tests
-│           │   ├── JobRepositoryTest.java         # Job CRUD integration tests (H2)
-│           │   ├── TaskRepositoryTest.java        # Task state machine integration tests
-│           │   └── TestDatabaseHelper.java        # H2 in-memory DB test helper
-│           ├── model/
-│           │   ├── BackoffStrategyTest.java   # Backoff computation tests
-│           │   ├── JobTest.java               # Job model + status recomputation
-│           │   ├── RetryPolicyTest.java       # Retry policy validation
-│           │   ├── TaskStateTest.java         # State enum properties
-│           │   └── TaskTest.java              # State machine transitions + timeout
-│           └── scheduler/
-│               ├── CronParserTest.java        # Cron expression parsing + matching
-│               ├── DAGValidatorTest.java      # Cycle detection edge cases
-│               ├── JobControlTest.java        # Cancel / pause / resume tests
-│               └── TimeoutAndDlqTest.java     # Timeout detection + DLQ wiring
-```
-
-## Key Design Decisions
-
-1. **DB as source of truth** — If the DB is correct, the system survives anything
-2. **SELECT ... FOR UPDATE** — Prevents two schedulers from assigning the same task
-3. **Idempotent tasks** — At-least-once execution requires tasks to be idempotent
-4. **Ephemeral znodes** — ZooKeeper automatically detects dead schedulers
-5. **Predecessor-only watch** — Prevents herd effect during leader election
-6. **Deterministic state machine** — Scheduler is a pure function of DB state
