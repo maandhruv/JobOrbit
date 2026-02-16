@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Distributed Job Scheduler — Dashboard</title>
+<style>
+/* ─── Reset & Base ─── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #0f1117; --surface: #1a1d27; --surface2: #222632;
+  --border: #2d3348; --text: #e1e4ed; --text-dim: #8b90a0;
+  --accent: #6c5ce7; --accent-light: #a29bfe;
+  --success: #00b894; --warning: #fdcb6e; --danger: #e17055;
+  --info: #74b9ff; --running: #0984e3;
+  --radius: 10px; --transition: 0.2s ease;
+  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+}
+body { background: var(--bg); color: var(--text); min-height: 100vh; }
+a { color: var(--accent-light); text-decoration: none; }
+
+/* ─── Layout ─── */
+.app { display: flex; flex-direction: column; min-height: 100vh; }
+.header {
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 16px 24px; display: flex; align-items: center; gap: 16px;
+}
+.header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.5px; }
+.header h1 span { color: var(--accent-light); }
+.health-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); transition: var(--transition); }
+.health-dot.up { background: var(--success); box-shadow: 0 0 8px var(--success); }
+.header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.header-right .refresh-info { font-size: 11px; color: var(--text-dim); }
+
+/* ─── Tabs ─── */
+.tabs {
+  display: flex; gap: 0; background: var(--surface);
+  border-bottom: 1px solid var(--border); padding: 0 24px;
+}
+.tab {
+  padding: 12px 20px; cursor: pointer; font-size: 13px; font-weight: 500;
+  color: var(--text-dim); border-bottom: 2px solid transparent;
+  transition: var(--transition); user-select: none;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--accent-light); border-bottom-color: var(--accent); }
+.tab .badge {
+  display: inline-block; background: var(--accent); color: white;
+  font-size: 10px; padding: 1px 7px; border-radius: 10px; margin-left: 6px;
+}
+
+/* ─── Panels ─── */
+.panel { display: none; padding: 24px; flex: 1; overflow-y: auto; }
+.panel.active { display: block; }
+
+/* ─── Cards ─── */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 20px; margin-bottom: 16px;
+}
+.card-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 12px;
+}
+.card-header h3 { font-size: 14px; font-weight: 600; }
+
+/* ─── Status Badges ─── */
+.badge-status {
+  display: inline-block; padding: 3px 10px; border-radius: 12px;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;
+}
+.badge-SUBMITTED   { background: #2d3436; color: var(--text-dim); }
+.badge-RUNNING     { background: rgba(9,132,227,.15); color: var(--running); }
+.badge-SUCCESS     { background: rgba(0,184,148,.15); color: var(--success); }
+.badge-FAILED      { background: rgba(225,112,85,.15); color: var(--danger); }
+.badge-PAUSED      { background: rgba(253,203,110,.15); color: var(--warning); }
+.badge-CANCELLED   { background: rgba(99,110,114,.15); color: #636e72; }
+.badge-PENDING     { background: #2d3436; color: var(--text-dim); }
+.badge-READY       { background: rgba(116,185,255,.15); color: var(--info); }
+.badge-RETRYING    { background: rgba(253,203,110,.15); color: var(--warning); }
+
+/* ─── Table ─── */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+thead th {
+  text-align: left; padding: 10px 12px; color: var(--text-dim);
+  font-weight: 500; font-size: 11px; text-transform: uppercase;
+  letter-spacing: 0.5px; border-bottom: 1px solid var(--border);
+}
+tbody td {
+  padding: 10px 12px; border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+tbody tr { cursor: pointer; transition: var(--transition); }
+tbody tr:hover { background: var(--surface2); }
+.text-dim { color: var(--text-dim); }
+.text-mono { font-family: 'SF Mono', monospace; font-size: 12px; }
+
+/* ─── Progress Bar ─── */
+.progress-bar {
+  height: 6px; background: var(--surface2); border-radius: 3px;
+  overflow: hidden; width: 120px;
+}
+.progress-fill {
+  height: 100%; border-radius: 3px; transition: width 0.5s ease;
+  background: linear-gradient(90deg, var(--accent), var(--success));
+}
+
+/* ─── Job Detail ─── */
+.job-detail-header {
+  display: flex; align-items: center; gap: 16px; margin-bottom: 20px;
+}
+.job-detail-header .back-btn {
+  background: var(--surface2); border: 1px solid var(--border);
+  color: var(--text); padding: 6px 14px; border-radius: 6px;
+  cursor: pointer; font-size: 12px; transition: var(--transition);
+}
+.job-detail-header .back-btn:hover { border-color: var(--accent); }
+.job-actions { display: flex; gap: 8px; margin-top: 12px; }
+.btn {
+  padding: 7px 16px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface2); color: var(--text); cursor: pointer;
+  font-size: 12px; font-weight: 500; transition: var(--transition);
+}
+.btn:hover { border-color: var(--accent); }
+.btn-danger { border-color: var(--danger); color: var(--danger); }
+.btn-danger:hover { background: rgba(225,112,85,.15); }
+.btn-warning { border-color: var(--warning); color: var(--warning); }
+.btn-warning:hover { background: rgba(253,203,110,.15); }
+.btn-success { border-color: var(--success); color: var(--success); }
+.btn-success:hover { background: rgba(0,184,148,.15); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: white; }
+.btn-primary:hover { background: var(--accent-light); }
+
+/* ─── DAG Canvas ─── */
+.dag-container {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: auto; position: relative;
+}
+.dag-container canvas { display: block; }
+
+/* ─── Form ─── */
+.form-group { margin-bottom: 16px; }
+.form-group label {
+  display: block; margin-bottom: 6px; font-size: 12px;
+  font-weight: 500; color: var(--text-dim); text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.form-group input, .form-group select, .form-group textarea {
+  width: 100%; padding: 10px 14px; background: var(--surface2);
+  border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-size: 13px; font-family: inherit;
+  transition: var(--transition);
+}
+.form-group input:focus, .form-group textarea:focus {
+  outline: none; border-color: var(--accent);
+}
+.form-group textarea { min-height: 100px; resize: vertical; }
+
+/* ─── Task Builder ─── */
+.task-builder { margin: 16px 0; }
+.task-entry {
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px; margin-bottom: 12px;
+  position: relative;
+}
+.task-entry .remove-task {
+  position: absolute; top: 8px; right: 8px;
+  background: none; border: none; color: var(--danger);
+  cursor: pointer; font-size: 18px; line-height: 1;
+}
+.task-entry .task-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.task-entry .task-fields .full-width { grid-column: 1 / -1; }
+
+/* ─── Worker Cards ─── */
+.worker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.worker-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px;
+}
+.worker-card .worker-header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.worker-card .worker-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+}
+.worker-dot.ACTIVE { background: var(--success); box-shadow: 0 0 6px var(--success); }
+.worker-dot.INACTIVE { background: var(--danger); }
+.worker-card .worker-id { font-weight: 600; font-size: 14px; }
+.worker-card .worker-meta { font-size: 12px; color: var(--text-dim); line-height: 1.8; }
+
+/* ─── DLQ ─── */
+.dlq-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-left: 3px solid var(--danger); border-radius: var(--radius);
+  padding: 16px; margin-bottom: 12px;
+}
+.dlq-card .dlq-header { display: flex; justify-content: space-between; margin-bottom: 8px; }
+.dlq-card .dlq-reason { color: var(--danger); font-weight: 600; font-size: 13px; }
+.dlq-card .dlq-meta { font-size: 12px; color: var(--text-dim); line-height: 1.8; }
+
+/* ─── Retry Timeline ─── */
+.timeline { position: relative; padding-left: 24px; margin: 16px 0; }
+.timeline::before {
+  content: ''; position: absolute; left: 8px; top: 0; bottom: 0;
+  width: 2px; background: var(--border);
+}
+.timeline-item {
+  position: relative; margin-bottom: 16px; padding: 10px 14px;
+  background: var(--surface2); border-radius: 6px; font-size: 12px;
+}
+.timeline-item::before {
+  content: ''; position: absolute; left: -20px; top: 14px;
+  width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+  border: 2px solid var(--surface);
+}
+.timeline-item.success::before { background: var(--success); }
+.timeline-item.failed::before { background: var(--danger); }
+.timeline-item.retrying::before { background: var(--warning); }
+
+/* ─── Empty State ─── */
+.empty-state {
+  text-align: center; padding: 60px 20px; color: var(--text-dim);
+}
+.empty-state .icon { font-size: 48px; margin-bottom: 16px; opacity: 0.5; }
+.empty-state h3 { font-size: 16px; margin-bottom: 8px; color: var(--text); }
+.empty-state p { font-size: 13px; }
+
+/* ─── Toast ─── */
+.toast-container { position: fixed; top: 16px; right: 16px; z-index: 1000; }
+.toast {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 12px 20px;
+  margin-bottom: 8px; font-size: 13px; animation: slideIn 0.3s ease;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.3);
+}
+.toast.success { border-left: 3px solid var(--success); }
+.toast.error { border-left: 3px solid var(--danger); }
+@keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+/* ─── Scrollbar ─── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Header -->
+  <div class="header">
+    <h1>⚡ <span>Distributed Job Scheduler</span></h1>
+    <div class="health-dot" id="healthDot" title="API health"></div>
+    <div class="header-right">
+      <span class="refresh-info">Auto-refresh: <strong>3s</strong></span>
+    </div>
+  </div>
+
+  <!-- Tabs -->
+  <div class="tabs">
+    <div class="tab active" data-tab="jobs">Jobs <span class="badge" id="jobCountBadge">0</span></div>
+    <div class="tab" data-tab="submit">✚ Submit Job</div>
+    <div class="tab" data-tab="workers">Workers <span class="badge" id="workerCountBadge">0</span></div>
+    <div class="tab" data-tab="dlq">Dead Letter Queue <span class="badge" id="dlqCountBadge">0</span></div>
+  </div>
+
+  <!-- ═══════ Jobs Panel ═══════ -->
+  <div class="panel active" id="panel-jobs">
+    <div id="jobsList"></div>
+  </div>
+
+  <!-- ═══════ Job Detail (hidden sub-panel) ═══════ -->
+  <div class="panel" id="panel-jobDetail">
+    <div id="jobDetailContent"></div>
+  </div>
+
+  <!-- ═══════ Submit Panel ═══════ -->
+  <div class="panel" id="panel-submit">
+    <div class="card" style="max-width: 800px;">
+      <div class="card-header"><h3>Submit New Job</h3></div>
+      <form id="submitForm">
+        <div class="form-group">
+          <label>Job Name</label>
+          <input type="text" id="jobName" placeholder="ETL Pipeline" required>
+        </div>
+        <div class="form-group">
+          <label>Cron Schedule (optional)</label>
+          <input type="text" id="jobCron" placeholder="0 2 * * *  (leave empty for one-shot)">
+        </div>
+        <h4 style="margin: 20px 0 12px; font-size: 14px;">Tasks</h4>
+        <div class="task-builder" id="taskBuilder">
+          <!-- Task entries injected here -->
+        </div>
+        <div style="display:flex; gap: 8px;">
+          <button type="button" class="btn" onclick="addTaskEntry()">+ Add Task</button>
+          <button type="submit" class="btn btn-primary">Submit Job</button>
+        </div>
+      </form>
+    </div>
+    <div class="card" style="max-width: 800px;">
+      <div class="card-header"><h3>Or Paste Raw JSON</h3></div>
+      <div class="form-group">
+        <textarea id="rawJson" placeholder='{
+  "name": "ETL Pipeline",
+  "tasks": [
+    { "name": "extract", "dependsOn": [], "maxRetries": 3, "backoff": "EXPONENTIAL", "initialDelayMs": 10000, "timeoutMs": 300000 },
+    { "name": "transform", "dependsOn": ["extract"] },
+    { "name": "load", "dependsOn": ["transform"] }
+  ]
+}'></textarea>
+      </div>
+      <button class="btn btn-primary" onclick="submitRawJson()">Submit Raw JSON</button>
+    </div>
+  </div>
+
+  <!-- ═══════ Workers Panel ═══════ -->
+  <div class="panel" id="panel-workers">
+    <div id="workersContent"></div>
+  </div>
+
+  <!-- ═══════ DLQ Panel ═══════ -->
+  <div class="panel" id="panel-dlq">
+    <div id="dlqContent"></div>
+  </div>
+</div>
+
+<!-- Toast container -->
+<div class="toast-container" id="toastContainer"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+// Distributed Job Scheduler — Dashboard JavaScript
+// ═══════════════════════════════════════════════════════════════
+
+const API = '';  // Same origin
+
+// ─── State ───
+let currentJobs = [];
+let currentWorkers = [];
+let currentDlq = [];
+let selectedJobId = null;
+let refreshInterval = null;
+
+// ─── Init ───
+document.addEventListener('DOMContentLoaded', () => {
+  setupTabs();
+  addTaskEntry();  // Start with one task in the form
+  document.getElementById('submitForm').addEventListener('submit', submitFormJob);
+  startAutoRefresh();
+  refreshAll();
+});
+
+// ═══════════════ Tab Navigation ═══════════════
+
+function setupTabs() {
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.tab;
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      tab.classList.add('active');
+      document.getElementById('panel-' + target).classList.add('active');
+      if (target === 'jobs') selectedJobId = null;
+    });
+  });
+}
+
+function showJobDetail(jobId) {
+  selectedJobId = jobId;
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.getElementById('panel-jobDetail').classList.add('active');
+  loadJobDetail(jobId);
+}
+
+function backToJobs() {
+  selectedJobId = null;
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.getElementById('panel-jobs').classList.add('active');
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelector('[data-tab="jobs"]').classList.add('active');
+}
+
+// ═══════════════ Auto Refresh ═══════════════
+
+function startAutoRefresh() {
+  refreshInterval = setInterval(refreshAll, 3000);
+}
+
+async function refreshAll() {
+  try {
+    const [healthRes, jobsRes, workersRes, dlqRes] = await Promise.all([
+      fetch(API + '/health').then(r => r.json()).catch(() => ({ status: 'down' })),
+      fetch(API + '/api/jobs').then(r => r.json()).catch(() => []),
+      fetch(API + '/api/workers').then(r => r.json()).catch(() => []),
+      fetch(API + '/api/dlq').then(r => r.json()).catch(() => []),
+    ]);
+
+    // Health
+    const dot = document.getElementById('healthDot');
+    dot.classList.toggle('up', healthRes.status === 'up');
+    dot.title = healthRes.status === 'up'
+      ? `API up | Leader: ${healthRes.leader}` : 'API down';
+
+    // Jobs
+    currentJobs = jobsRes;
+    document.getElementById('jobCountBadge').textContent = jobsRes.length;
+    renderJobsList();
+
+    // Workers
+    currentWorkers = workersRes;
+    document.getElementById('workerCountBadge').textContent = workersRes.length;
+    renderWorkers();
+
+    // DLQ
+    currentDlq = dlqRes;
+    document.getElementById('dlqCountBadge').textContent = dlqRes.length;
+    renderDlq();
+
+    // Refresh job detail if open
+    if (selectedJobId) loadJobDetail(selectedJobId);
+
+  } catch (e) {
+    console.error('Refresh error:', e);
+  }
+}
+
+// ═══════════════ Jobs List ═══════════════
+
+function renderJobsList() {
+  const el = document.getElementById('jobsList');
+  if (currentJobs.length === 0) {
+    el.innerHTML = `
+      <div class="empty-state">
+        <div class="icon">📋</div>
+        <h3>No jobs yet</h3>
+        <p>Submit a job to get started</p>
+      </div>`;
+    return;
+  }
+
+  let html = `<table>
+    <thead>
+      <tr>
+        <th>Job Name</th>
+        <th>Status</th>
+        <th>Progress</th>
+        <th>Tasks</th>
+        <th>Schedule</th>
+        <th>Created</th>
+      </tr>
+    </thead>
+    <tbody>`;
+
+  for (const j of currentJobs) {
+    const pct = j.taskCount > 0 ? Math.round((j.tasksDone / j.taskCount) * 100) : 0;
+    const created = j.createdAt ? timeAgo(j.createdAt) : '';
+    html += `
+      <tr onclick="showJobDetail('${j.jobId}')">
+        <td><strong>${esc(j.name)}</strong><br><span class="text-dim text-mono">${j.jobId.substring(0,8)}…</span></td>
+        <td><span class="badge-status badge-${j.status}">${j.status}</span></td>
+        <td>
+          <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="text-dim" style="font-size:11px">${j.tasksDone}/${j.taskCount}</span>
+        </td>
+        <td>
+          <span style="color:var(--success)">${j.tasksDone}✓</span>
+          <span style="color:var(--running)">${j.tasksRunning}⟳</span>
+          <span style="color:var(--danger)">${j.tasksFailed}✗</span>
+        </td>
+        <td class="text-mono text-dim">${j.schedule || '—'}</td>
+        <td class="text-dim">${created}</td>
+      </tr>`;
+  }
+  html += '</tbody></table>';
+  el.innerHTML = html;
+}
+
+// ═══════════════ Job Detail ═══════════════
+
+async function loadJobDetail(jobId) {
+  try {
+    const job = await fetch(API + '/api/jobs/' + jobId).then(r => r.json());
+    if (job.error) { toast(job.error, 'error'); backToJobs(); return; }
+    renderJobDetail(job);
+  } catch (e) {
+    toast('Failed to load job', 'error');
+  }
+}
+
+function renderJobDetail(job) {
+  const el = document.getElementById('jobDetailContent');
+  const isActive = job.status === 'RUNNING' || job.status === 'SUBMITTED';
+  const isPaused = job.status === 'PAUSED';
+
+  let html = `
+    <div class="job-detail-header">
+      <button class="back-btn" onclick="backToJobs()">← Back</button>
+      <div>
+        <h2 style="font-size:18px">${esc(job.name)}</h2>
+        <span class="text-mono text-dim">${job.jobId}</span>
+      </div>
+      <span class="badge-status badge-${job.status}" style="margin-left:12px">${job.status}</span>
+    </div>
+    <div class="job-actions">
+      ${isActive ? `<button class="btn btn-warning" onclick="jobAction('${job.jobId}','pause')">⏸ Pause</button>` : ''}
+      ${isPaused ? `<button class="btn btn-success" onclick="jobAction('${job.jobId}','resume')">▶ Resume</button>` : ''}
+      ${(isActive || isPaused) ? `<button class="btn btn-danger" onclick="jobAction('${job.jobId}','cancel')">✕ Cancel</button>` : ''}
+    </div>`;
+
+  // DAG Visualization
+  html += `
+    <div class="card" style="margin-top:20px">
+      <div class="card-header"><h3>Task DAG</h3></div>
+      <div class="dag-container"><canvas id="dagCanvas" width="900" height="400"></canvas></div>
+    </div>`;
+
+  // Task Table
+  html += `
+    <div class="card">
+      <div class="card-header"><h3>Tasks (${job.tasks.length})</h3></div>
+      <table>
+        <thead><tr>
+          <th>Task</th><th>State</th><th>Retries</th><th>Timeout</th>
+          <th>Worker</th><th>Last Heartbeat</th><th>Dependencies</th>
+        </tr></thead>
+        <tbody>`;
+
+  // Build name map for readable deps
+  const idToName = {};
+  for (const t of job.tasks) idToName[t.taskId] = t.name;
+
+  for (const t of job.tasks) {
+    const deps = (t.dependencies || []).map(d => idToName[d] || d.substring(0,8)).join(', ');
+    const hb = t.lastHeartbeat ? timeAgo(t.lastHeartbeat) : '—';
+    const timeout = t.timeoutMs > 0 ? formatMs(t.timeoutMs) : '—';
+    html += `
+      <tr>
+        <td><strong>${esc(t.name)}</strong><br><span class="text-mono text-dim">${t.taskId.substring(0,8)}…</span></td>
+        <td><span class="badge-status badge-${t.state}">${t.state}</span></td>
+        <td>${t.retryCount}/${t.maxRetries}</td>
+        <td class="text-mono">${timeout}</td>
+        <td class="text-mono text-dim">${t.assignedWorker || '—'}</td>
+        <td class="text-dim">${hb}</td>
+        <td class="text-dim">${deps || '(root)'}</td>
+      </tr>`;
+  }
+  html += '</tbody></table></div>';
+
+  // Retry Timeline
+  const retriedTasks = job.tasks.filter(t => t.retryCount > 0 || t.state === 'RETRYING' || t.state === 'FAILED');
+  if (retriedTasks.length > 0) {
+    html += `
+      <div class="card">
+        <div class="card-header"><h3>Retry Timeline</h3></div>
+        <div class="timeline">`;
+    for (const t of retriedTasks) {
+      const cls = t.state === 'SUCCESS' ? 'success' : t.state === 'FAILED' ? 'failed' : 'retrying';
+      html += `
+        <div class="timeline-item ${cls}">
+          <strong>${esc(t.name)}</strong> — ${t.retryCount} retries
+          <span class="badge-status badge-${t.state}" style="margin-left:8px;font-size:10px">${t.state}</span>
+          ${t.nextRetryTime ? `<br><span class="text-dim">Next retry: ${new Date(t.nextRetryTime).toLocaleString()}</span>` : ''}
+        </div>`;
+    }
+    html += '</div></div>';
+  }
+
+  el.innerHTML = html;
+
+  // Draw DAG after DOM update
+  requestAnimationFrame(() => drawDAG(job.tasks, idToName));
+}
+
+// ─── Job Actions ───
+
+async function jobAction(jobId, action) {
+  try {
+    const res = await fetch(API + '/api/jobs/' + jobId + '/' + action, { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      toast(`Job ${action}d successfully`, 'success');
+      loadJobDetail(jobId);
+    } else {
+      toast(data.error || 'Action failed', 'error');
+    }
+  } catch (e) {
+    toast('Action failed: ' + e.message, 'error');
+  }
+}
+
+// ═══════════════ DAG Visualization ═══════════════
+
+function drawDAG(tasks, idToName) {
+  const canvas = document.getElementById('dagCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+
+  // Compute topological levels
+  const taskMap = {};
+  tasks.forEach(t => taskMap[t.taskId] = t);
+
+  const levels = {};
+  const visited = new Set();
+
+  function computeLevel(taskId) {
+    if (levels[taskId] !== undefined) return levels[taskId];
+    if (visited.has(taskId)) return 0;
+    visited.add(taskId);
+    const t = taskMap[taskId];
+    if (!t) return 0;
+    const deps = t.dependencies || [];
+    if (deps.length === 0) { levels[taskId] = 0; return 0; }
+    let maxDep = 0;
+    for (const d of deps) maxDep = Math.max(maxDep, computeLevel(d));
+    levels[taskId] = maxDep + 1;
+    return levels[taskId];
+  }
+  tasks.forEach(t => computeLevel(t.taskId));
+
+  // Group by level
+  const levelGroups = {};
+  let maxLevel = 0;
+  for (const [id, lv] of Object.entries(levels)) {
+    if (!levelGroups[lv]) levelGroups[lv] = [];
+    levelGroups[lv].push(id);
+    maxLevel = Math.max(maxLevel, lv);
+  }
+
+  // Compute positions
+  const nodeW = 130, nodeH = 44;
+  const hGap = 60, vGap = 50;
+  const positions = {};
+
+  const totalLevels = maxLevel + 1;
+  const canvasW = Math.max(900, totalLevels * (nodeW + hGap) + hGap);
+  let maxNodesInLevel = 0;
+  for (let l = 0; l <= maxLevel; l++) {
+    maxNodesInLevel = Math.max(maxNodesInLevel, (levelGroups[l] || []).length);
+  }
+  const canvasH = Math.max(400, maxNodesInLevel * (nodeH + vGap) + vGap);
+
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+
+  for (let l = 0; l <= maxLevel; l++) {
+    const group = levelGroups[l] || [];
+    const x = hGap + l * (nodeW + hGap);
+    const totalH = group.length * nodeH + (group.length - 1) * vGap;
+    const startY = (canvasH - totalH) / 2;
+    group.forEach((id, i) => {
+      positions[id] = { x, y: startY + i * (nodeH + vGap) };
+    });
+  }
+
+  // Draw edges
+  ctx.clearRect(0, 0, canvasW, canvasH);
+  for (const t of tasks) {
+    const to = positions[t.taskId];
+    if (!to) continue;
+    for (const depId of (t.dependencies || [])) {
+      const from = positions[depId];
+      if (!from) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = '#3d4259';
+      ctx.lineWidth = 2;
+      // Bezier curve
+      const fx = from.x + nodeW, fy = from.y + nodeH / 2;
+      const tx = to.x, ty = to.y + nodeH / 2;
+      const cp = (tx - fx) / 2;
+      ctx.moveTo(fx, fy);
+      ctx.bezierCurveTo(fx + cp, fy, tx - cp, ty, tx, ty);
+      ctx.stroke();
+      // Arrow head
+      drawArrow(ctx, tx - 12, ty - (ty - fy) * 0.02, tx, ty);
+    }
+  }
+
+  // Draw nodes
+  const stateColors = {
+    PENDING: '#2d3436', READY: '#0984e3', RUNNING: '#0984e3',
+    SUCCESS: '#00b894', FAILED: '#e17055', RETRYING: '#fdcb6e',
+    CANCELLED: '#636e72'
+  };
+  const stateTextColors = {
+    PENDING: '#8b90a0', READY: '#74b9ff', RUNNING: '#fff',
+    SUCCESS: '#fff', FAILED: '#fff', RETRYING: '#2d3436',
+    CANCELLED: '#dfe6e9'
+  };
+
+  for (const t of tasks) {
+    const pos = positions[t.taskId];
+    if (!pos) continue;
+    const { x, y } = pos;
+    const color = stateColors[t.state] || '#2d3436';
+    const textColor = stateTextColors[t.state] || '#e1e4ed';
+
+    // Node background
+    ctx.beginPath();
+    roundRect(ctx, x, y, nodeW, nodeH, 8);
+    ctx.fillStyle = color;
+    if (t.state === 'RUNNING') {
+      // Glow effect for running tasks
+      ctx.shadowColor = '#0984e3';
+      ctx.shadowBlur = 12;
+    }
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#4a5078';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Text
+    ctx.fillStyle = textColor;
+    ctx.font = 'bold 12px "SF Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = t.name.length > 14 ? t.name.substring(0, 12) + '…' : t.name;
+    ctx.fillText(label, x + nodeW / 2, y + nodeH / 2 - 6);
+
+    // State label
+    ctx.font = '9px "SF Mono", monospace';
+    ctx.fillStyle = textColor;
+    ctx.globalAlpha = 0.7;
+    ctx.fillText(t.state, x + nodeW / 2, y + nodeH / 2 + 10);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawArrow(ctx, fx, fy, tx, ty) {
+  const angle = Math.atan2(ty - fy, tx - fx);
+  const len = 8;
+  ctx.beginPath();
+  ctx.fillStyle = '#3d4259';
+  ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - len * Math.cos(angle - 0.4), ty - len * Math.sin(angle - 0.4));
+  ctx.lineTo(tx - len * Math.cos(angle + 0.4), ty - len * Math.sin(angle + 0.4));
+  ctx.closePath();
+  ctx.fill();
+}
+
+// ═══════════════ Workers ═══════════════
+
+function renderWorkers() {
+  const el = document.getElementById('workersContent');
+  if (currentWorkers.length === 0) {
+    el.innerHTML = `
+      <div class="empty-state">
+        <div class="icon">🖥️</div>
+        <h3>No workers registered</h3>
+        <p>Start a worker node to see it here</p>
+      </div>`;
+    return;
+  }
+
+  let html = '<div class="worker-grid">';
+  for (const w of currentWorkers) {
+    const hb = w.lastHeartbeat ? timeAgo(w.lastHeartbeat) : 'never';
+    const reg = w.registeredAt ? timeAgo(w.registeredAt) : '—';
+    html += `
+      <div class="worker-card">
+        <div class="worker-header">
+          <div class="worker-dot ${w.status}"></div>
+          <span class="worker-id">${esc(w.workerId)}</span>
+          <span class="badge-status badge-${w.status === 'ACTIVE' ? 'RUNNING' : 'FAILED'}" style="margin-left:auto">${w.status}</span>
+        </div>
+        <div class="worker-meta">
+          <div>📍 <strong>${esc(w.host)}:${w.port}</strong></div>
+          <div>💓 Last heartbeat: ${hb}</div>
+          <div>🕐 Registered: ${reg}</div>
+        </div>
+      </div>`;
+  }
+  html += '</div>';
+  el.innerHTML = html;
+}
+
+// ═══════════════ DLQ ═══════════════
+
+function renderDlq() {
+  const el = document.getElementById('dlqContent');
+  if (currentDlq.length === 0) {
+    el.innerHTML = `
+      <div class="empty-state">
+        <div class="icon">✅</div>
+        <h3>Dead letter queue is empty</h3>
+        <p>No permanently failed tasks</p>
+      </div>`;
+    return;
+  }
+
+  let html = '';
+  for (const d of currentDlq) {
+    html += `
+      <div class="dlq-card">
+        <div class="dlq-header">
+          <span class="dlq-reason">⚠ ${esc(d.failureReason || d.failure_reason || 'UNKNOWN')}</span>
+          <span class="text-dim">${d.deadAt || d.dead_at || ''}</span>
+        </div>
+        <div class="dlq-meta">
+          <div><strong>Task:</strong> ${esc(d.taskName || d.task_name || '?')} — <strong>Job:</strong> ${esc(d.jobName || d.job_name || '?')}</div>
+          <div><strong>Retries:</strong> ${d.retryCount || d.retry_count || 0} / ${d.maxRetries || d.max_retries || 0}</div>
+          <div><strong>Backoff:</strong> ${d.backoff || '?'} — <strong>Timeout:</strong> ${formatMs(d.timeoutMs || d.timeout_ms || 0)}</div>
+          <div><strong>Last Worker:</strong> ${d.lastWorker || d.last_worker || '—'}</div>
+          <div><strong>Task ID:</strong> <span class="text-mono">${d.taskId || d.task_id || ''}</span></div>
+          <div><strong>Job ID:</strong> <span class="text-mono">${d.jobId || d.job_id || ''}</span></div>
+        </div>
+      </div>`;
+  }
+  el.innerHTML = html;
+}
+
+// ═══════════════ Submit Job (Form Builder) ═══════════════
+
+let taskCounter = 0;
+
+function addTaskEntry() {
+  taskCounter++;
+  const id = taskCounter;
+  const builder = document.getElementById('taskBuilder');
+  const div = document.createElement('div');
+  div.className = 'task-entry';
+  div.id = 'task-entry-' + id;
+  div.innerHTML = `
+    <button type="button" class="remove-task" onclick="removeTask(${id})" title="Remove task">×</button>
+    <div class="task-fields">
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Task Name</label>
+        <input type="text" class="task-name" placeholder="extract" required>
+      </div>
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Depends On (comma-separated)</label>
+        <input type="text" class="task-deps" placeholder="task1, task2">
+      </div>
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Max Retries</label>
+        <input type="number" class="task-retries" value="3" min="0">
+      </div>
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Backoff Strategy</label>
+        <select class="task-backoff">
+          <option value="EXPONENTIAL">EXPONENTIAL</option>
+          <option value="LINEAR">LINEAR</option>
+          <option value="FIXED">FIXED</option>
+        </select>
+      </div>
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Initial Delay (ms)</label>
+        <input type="number" class="task-delay" value="10000" min="0">
+      </div>
+      <div>
+        <label style="font-size:11px;color:var(--text-dim)">Timeout (ms, 0=none)</label>
+        <input type="number" class="task-timeout" value="0" min="0">
+      </div>
+    </div>`;
+  builder.appendChild(div);
+}
+
+function removeTask(id) {
+  const el = document.getElementById('task-entry-' + id);
+  if (el) el.remove();
+}
+
+async function submitFormJob(e) {
+  e.preventDefault();
+  const name = document.getElementById('jobName').value.trim();
+  const cron = document.getElementById('jobCron').value.trim();
+
+  const entries = document.querySelectorAll('.task-entry');
+  if (entries.length === 0) { toast('Add at least one task', 'error'); return; }
+
+  const tasks = [];
+  for (const entry of entries) {
+    const tName = entry.querySelector('.task-name').value.trim();
+    if (!tName) { toast('All tasks need a name', 'error'); return; }
+    const deps = entry.querySelector('.task-deps').value.trim();
+    const task = {
+      name: tName,
+      dependsOn: deps ? deps.split(',').map(s => s.trim()).filter(Boolean) : [],
+      maxRetries: parseInt(entry.querySelector('.task-retries').value) || 3,
+      backoff: entry.querySelector('.task-backoff').value,
+      initialDelayMs: parseInt(entry.querySelector('.task-delay').value) || 10000,
+      timeoutMs: parseInt(entry.querySelector('.task-timeout').value) || 0
+    };
+    tasks.push(task);
+  }
+
+  const payload = { name, tasks };
+  if (cron) payload.schedule = cron;
+
+  try {
+    const res = await fetch(API + '/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok) {
+      toast(`Job submitted! ID: ${data.jobId.substring(0,8)}…`, 'success');
+      document.getElementById('jobName').value = '';
+      document.getElementById('jobCron').value = '';
+      document.getElementById('taskBuilder').innerHTML = '';
+      taskCounter = 0;
+      addTaskEntry();
+      // Switch to jobs tab
+      document.querySelector('[data-tab="jobs"]').click();
+      refreshAll();
+    } else {
+      toast(data.error || 'Submission failed', 'error');
+    }
+  } catch (e) {
+    toast('Submit error: ' + e.message, 'error');
+  }
+}
+
+async function submitRawJson() {
+  const raw = document.getElementById('rawJson').value.trim();
+  if (!raw) { toast('Paste JSON first', 'error'); return; }
+  try {
+    JSON.parse(raw); // Validate
+    const res = await fetch(API + '/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw
+    });
+    const data = await res.json();
+    if (res.ok) {
+      toast(`Job submitted! ID: ${data.jobId.substring(0,8)}…`, 'success');
+      document.querySelector('[data-tab="jobs"]').click();
+      refreshAll();
+    } else {
+      toast(data.error || 'Submission failed', 'error');
+    }
+  } catch (e) {
+    toast('Invalid JSON: ' + e.message, 'error');
+  }
+}
+
+// ═══════════════ Utilities ═══════════════
+
+function esc(s) {
+  if (!s) return '';
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function formatMs(ms) {
+  ms = parseInt(ms);
+  if (!ms || ms <= 0) return '—';
+  if (ms < 1000) return ms + 'ms';
+  if (ms < 60000) return (ms / 1000).toFixed(1) + 's';
+  return (ms / 60000).toFixed(1) + 'm';
+}
+
+function timeAgo(isoStr) {
+  if (!isoStr) return '—';
+  try {
+    const d = new Date(isoStr);
+    const now = Date.now();
+    const diff = now - d.getTime();
+    if (diff < 0) return 'just now';
+    if (diff < 5000) return 'just now';
+    if (diff < 60000) return Math.floor(diff / 1000) + 's ago';
+    if (diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+    if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+    return Math.floor(diff / 86400000) + 'd ago';
+  } catch { return isoStr; }
+}
+
+function toast(msg, type = 'success') {
+  const container = document.getElementById('toastContainer');
+  const div = document.createElement('div');
+  div.className = 'toast ' + type;
+  div.textContent = msg;
+  container.appendChild(div);
+  setTimeout(() => div.remove(), 4000);
+}
+</script>
+</body>
+</html>

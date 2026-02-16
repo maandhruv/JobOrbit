@@ -1,0 +1,108 @@
+# ══════════════════════════════════════════════════════════
+#  Distributed Job Scheduler — Full Stack
+# ══════════════════════════════════════════════════════════
+#  Dashboard:   http://localhost:80
+#  API:         http://localhost:80/api/*
+#  Health:      http://localhost:80/health
+# ══════════════════════════════════════════════════════════
+
+services:
+
+  # ── PostgreSQL ────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: jobscheduler
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jobscheduler"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── ZooKeeper ─────────────────────────────────────────
+  zookeeper:
+    image: zookeeper:3.9
+    ports:
+      - "2181:2181"
+    environment:
+      ZOO_TICK_TIME: 2000
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc localhost 2181 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  # ── Scheduler (Dashboard entry point) ─────────────────
+  #  Maps container:8080 → host:80 so the dashboard is at http://localhost
+  scheduler:
+    build: .
+    ports:
+      - "80:8080"
+    environment:
+      MODE: scheduler
+      DB_URL: jdbc:postgresql://postgres:5432/jobscheduler
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      ZK_CONNECT: zookeeper:2181
+      SCHEDULER_PORT: "8080"
+      SCHEDULER_URL: http://scheduler:8080
+      RATELIMIT_ENABLED: "true"
+      RATELIMIT_PER_CLIENT_RATE: "20"
+      RATELIMIT_PER_CLIENT_BURST: "40"
+      RATELIMIT_GLOBAL_RATE: "200"
+      RATELIMIT_GLOBAL_BURST: "400"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      zookeeper:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Worker 1 ──────────────────────────────────────────
+  worker-1:
+    build: .
+    environment:
+      MODE: worker
+      WORKER_ID: worker-1
+      WORKER_HOST: worker-1
+      WORKER_PORT: "9090"
+      SCHEDULER_URL: http://scheduler:8080
+      DB_URL: jdbc:postgresql://postgres:5432/jobscheduler
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+      scheduler:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── Worker 2 ──────────────────────────────────────────
+  worker-2:
+    build: .
+    environment:
+      MODE: worker
+      WORKER_ID: worker-2
+      WORKER_HOST: worker-2
+      WORKER_PORT: "9090"
+      SCHEDULER_URL: http://scheduler:8080
+      DB_URL: jdbc:postgresql://postgres:5432/jobscheduler
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+      scheduler:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:
